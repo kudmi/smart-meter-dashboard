@@ -146,45 +146,86 @@ docker compose up -d --build
 
 ## 進階：不依賴廠商雲端（本機 MQTT）
 
-預設的資料路徑是「電表 → 廠商雲端 → 儀表板」。如果擔心廠商哪天關閉雲端，可以讓電表改連到你家的主機，路徑變成「電表 → 本機 MQTT → 儀表板」，全程在區網內。
+預設的資料路徑是「電表 → 廠商雲端 → 儀表板」。如果擔心廠商哪天關閉雲端，可以讓電表改連到你家的主機，路徑變成「電表 → 本機 MQTT → 儀表板」，全程在家裡的網路內。
 
-原理：電表是用網址 `broker1.wzxh.tech` 找伺服器，而且連線沒有加密。只要家裡的 DNS 把這個網址指向你的主機，電表就會連到主機上的 MQTT 伺服器（本專案已內建，預設不啟動）。電表本身不用改任何設定，隨時可以還原。
+**原理**：電表是用網址 `broker1.wzxh.tech` 找伺服器，而且連線沒有加密。只要家裡查這個網址時回答「你的主機」，電表就會連到主機上的 MQTT 伺服器（本專案已內建，預設不啟動）。電表本身不用改任何設定，隨時可以還原。
 
-> 需要能設定 DNS：路由器的自訂 DNS 紀錄、Pi-hole（Local DNS Records）、AdGuard Home（DNS rewrites）、Synology DNS Server、企業級防火牆等都可以。
 > 如果主機上已經有其他程式佔用 1883 埠（例如 Home Assistant 的 Mosquitto），這個方法需要另外調整。
 
-1. **固定主機的 IP**（多數 NAS 本來就是）。
-2. **新增一筆本機 DNS 紀錄（A 紀錄）**：讓家裡查 `broker1.wzxh.tech` 時，回答你主機的 IP，而不是廠商雲端的 IP。
-   這**不是**「DNS 轉發」：轉發是把查詢交給另一台 DNS 伺服器處理；這裡要的是「這個網址直接回答這個 IP」。各種設備的叫法不同：
+### 1. 固定主機的 IP
 
-   | 設備 | 功能名稱 |
-   | --- | --- |
-   | 一般家用路由器 | 自訂 DNS 紀錄、Host 對應、靜態 DNS、DNS 覆寫（不是每台都有） |
-   | Pi-hole | Local DNS → DNS Records |
-   | AdGuard Home | 過濾器 → DNS 重寫（DNS rewrites） |
-   | Synology DNS Server | 區域 → 新增主要區域 `broker1.wzxh.tech`，再新增 A 紀錄 |
-   | Zyxel USG／ATP（Nebula） | 防火牆 → 防火牆設定 → DNS → 位址記錄 |
-   | pfSense／OPNsense | pfSense：DNS Resolver → Host Overrides；OPNsense：Unbound DNS → Overrides |
+多數 NAS 本來就是固定 IP。以下用 `192.168.1.10` 代表主機 IP，請換成你的。
 
-   填法都一樣：網址 `broker1.wzxh.tech`，IP 填主機的區網 IP。只加這一筆，不要把整個 `wzxh.tech` 都導過來（App 的歷史圖表還要用 `api.wzxh.tech`）。
-   另外要確認電表拿到的 DNS 伺服器就是這台（通常由路由器 DHCP 發送）。在電腦上執行 `nslookup broker1.wzxh.tech 你的DNS伺服器IP`，回答是主機 IP 就對了。
+### 2. 讓 `broker1.wzxh.tech` 指向主機（二選一）
 
-3. **防火牆**：如果電表在隔離的 IoT 網段／VLAN，要允許「電表 → 主機 TCP 1883」。建議先在 DHCP 給電表固定 IP，規則只開這一條。
-4. **啟用本機 MQTT**：`.env` 加上
+**方法 A：用專案內建的 DNS（適合大部分家庭）**
+
+一般家用路由器多半不能自訂 DNS 紀錄，但幾乎都能設定「DHCP 發給設備的 DNS 伺服器」。本專案內建一個小型 DNS：只把 `broker1.wzxh.tech` 指向主機，其他網址照常轉給外面的 DNS（預設 1.1.1.1、8.8.8.8）。
+
+1. `.env` 加上：
 
    ```
-   COMPOSE_PROFILES=local
-   WZXH_HOST=meter-mqtt
+   COMPOSE_PROFILES=local,dns
+   HOST_IP=192.168.1.10
    ```
 
-   然後重新建置（Synology「專案 → 停止 → 建置」；一般 Docker `docker compose up -d --build`）。
-5. **讓電表重新連線**：重開 WiFi 路由器／AP，或在路由器把電表踢下線。
-6. **確認**：看 `meter-mqtt` 容器的日誌，出現 `New client connected ... as <你的裝置 ID>`（不是 `mobile-` 開頭的那個）就代表電表連進來了。儀表板頁尾會顯示「資料來源：本機 MQTT」。
-7. **（建議）開啟雲端橋接**：這時電表已不在雲端，手機 App 會顯示離線。`.env` 加上 `CLOUD_BRIDGE=1` 再重新啟動，主機會用電表的身分把數據轉送到雲端，App 就恢復正常；雲端哪天關閉也不影響家裡。
+   中華電信用戶可另加 `UPSTREAM_DNS=168.95.1.1 8.8.8.8`。
+2. 依第 4 步重新建置後，在電腦執行 `nslookup broker1.wzxh.tech 192.168.1.10`，回答 `192.168.1.10` 就代表 DNS 正常。
+3. 到路由器的 **DHCP 伺服器**設定，把 **DNS 伺服器**改成主機 IP（第二組 DNS 留空）。常見位置：
+   - 華碩：區域網路（LAN）→ DHCP 伺服器 → DNS 伺服器 1
+   - TP-Link：進階 → 網路 → DHCP 伺服器 → 主要 DNS
+   - 其他品牌：通常在「LAN」或「DHCP」設定裡
 
-   > 一定要先完成第 6 步再開橋接。電表還連在雲端時開橋接，兩邊會用同一個身分互搶連線。
+> 注意：這樣家裡所有設備都會向主機查網址。主機關機時，家裡設備會暫時無法上網（網址查不到）；不想用了，把路由器的 DHCP DNS 改回「自動」或原本的值即可。
+> 第二組 DNS 不要填 8.8.8.8 之類的公用 DNS，否則電表有時會繞過主機，又連回雲端。
+> 如果家裡只有電信業者的數據機兼路由器、而且不能改 DHCP 的 DNS，就沒辦法用這個方法。
 
-**還原**：刪除 DNS 紀錄、讓電表重新連線，並從 `.env` 拿掉上面加的幾行後重新建置。
+**方法 B：你的 DNS 設備能自訂 DNS 紀錄**
+
+新增一筆**本機 DNS 紀錄（A 紀錄）**：網址 `broker1.wzxh.tech` → 主機 IP。這**不是**「DNS 轉發」（轉發是把查詢交給另一台 DNS 處理；這裡要的是「這個網址直接回答這個 IP」）。這時 `.env` 只需要 `COMPOSE_PROFILES=local`。
+
+| 設備 | 功能名稱 |
+| --- | --- |
+| Pi-hole | Local DNS → DNS Records |
+| AdGuard Home | 過濾器 → DNS 重寫（DNS rewrites） |
+| Synology DNS Server | 區域 → 新增主要區域 `broker1.wzxh.tech`，再新增 A 紀錄 |
+| Zyxel USG／ATP（Nebula） | 防火牆 → 防火牆設定 → DNS → 位址記錄 |
+| pfSense／OPNsense | pfSense：DNS Resolver → Host Overrides；OPNsense：Unbound DNS → Overrides |
+| 華碩 Merlin、OpenWrt 等 | dnsmasq 自訂設定：`address=/broker1.wzxh.tech/192.168.1.10` |
+
+只加這一筆，不要把整個 `wzxh.tech` 都導過來（App 的歷史圖表還要用 `api.wzxh.tech`）。並確認電表拿到的 DNS 伺服器就是這台。
+
+### 3. 確認電表連得到主機（多數家庭可跳過）
+
+電表和主機在同一個家用網路，就能直接連線，不用做任何設定。
+只有電表連在**訪客網路**，或你有把 IoT 設備隔離到另一個網段／VLAN 時，才需要處理：把電表改連主要 WiFi（在 App 重新配網），或在防火牆允許「電表 → 主機 TCP 1883」。
+
+### 4. 啟用本機 MQTT
+
+`.env` 加上（方法 A 的 `COMPOSE_PROFILES=local,dns` 已包含 local，不用重複）：
+
+```
+COMPOSE_PROFILES=local
+WZXH_HOST=meter-mqtt
+```
+
+然後重新建置：Synology「專案 → 停止 → 建置」；一般 Docker `docker compose up -d --build`。
+
+### 5. 讓電表重新連線並確認
+
+1. 重開 WiFi 路由器／AP，讓電表重新連線（也會重新拿到 DNS 設定）。
+2. 看 `meter-mqtt` 容器的日誌，出現 `New client connected ... as <你的裝置 ID>`（不是 `mobile-` 開頭的那個），就代表電表連進來了。
+3. 儀表板頁尾會顯示「資料來源：本機 MQTT」。
+
+### 6.（建議）開啟雲端橋接，讓手機 App 照常使用
+
+這時電表已不在雲端，手機 App 會顯示離線。`.env` 加上 `CLOUD_BRIDGE=1` 再重新啟動，主機會用電表的身分把數據轉送到雲端，App 就恢復正常；雲端哪天關閉也不影響家裡。
+
+> 一定要先完成第 5 步再開橋接。電表還連在雲端時開橋接，兩邊會用同一個身分互搶連線。
+
+### 還原
+
+把第 2 步的設定改回（路由器 DHCP DNS 改回原值，或刪除 DNS 紀錄），重開路由器讓電表重新連線，再從 `.env` 拿掉上面加的幾行後重新建置。
 
 ---
 
@@ -210,6 +251,7 @@ docker compose up -d --build
 - `app/tariff.py`：台電電價表。電價調整時改這裡。
 - `static/`：前端（純 HTML／JS + Chart.js，不需建置）。
 - `broker/`：選用的本機 MQTT 伺服器與雲端橋接。
+- `dns/`：選用的小型 DNS（路由器無法自訂 DNS 紀錄時使用）。
 - `tools/find_credentials.py`：從封包找出電表的連線資訊。
 
 本機開發：

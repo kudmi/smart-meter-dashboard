@@ -25,3 +25,15 @@ services:
     entrypoint: ["/bin/sh", "/broker/start.sh"]
     volumes:
       - ./broker:/broker:ro
+
+  # （進階・選用）小型 DNS：路由器沒有「自訂 DNS 紀錄」功能時使用。
+  # 只有在 .env 設定 COMPOSE_PROFILES=local,dns 時才會啟動。
+  meter-dns:
+    profiles: ["dns"]
+    build: ./dns
+    container_name: meter-dns
+    restart: unless-stopped
+    ports:
+      - "${HOST_IP:-0.0.0.0}:53:53/udp"
+      - "${HOST_IP:-0.0.0.0}:53:53/tcp"
+    env_file: .env
