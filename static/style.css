@@ -72,6 +72,13 @@ small { font-size: 0.5em; color: var(--text-secondary); margin: 0 3px; font-weig
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); }
 .dot.ok { background: var(--good); }
 .dot.bad { background: var(--critical); }
+.dot.warn { background: var(--warning); }
+
+.ups-status { display: flex; align-items: center; gap: 8px; font-size: 15px; margin-bottom: 10px; flex-wrap: wrap; }
+.ups-status .muted { font-size: 13px; }
+.ups-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px 12px; margin-bottom: 8px; }
+.ups-grid .stat { padding: 6px 0; }
+.ups-grid .value { font-size: 22px; }
 .actions { display: flex; gap: 8px; }
 .icon-btn {
   border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary);
@@ -103,13 +110,13 @@ small { font-size: 0.5em; color: var(--text-secondary); margin: 0 3px; font-weig
 .kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 12px; }
 
 .chart-card { margin-bottom: 12px; }
-.chart-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.chart-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .chart-head h2 { margin: 0; }
 .chart-box { position: relative; height: 260px; }
 .seg { display: inline-flex; background: var(--page); border-radius: 10px; padding: 3px; }
 .seg button {
   border: 0; background: transparent; color: var(--text-secondary); padding: 6px 12px; border-radius: 8px;
-  font-size: 13px; cursor: pointer;
+  font-size: 13px; cursor: pointer; white-space: nowrap;
 }
 .seg button.on { background: var(--surface-1); color: var(--text-primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
 .date-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
@@ -174,5 +181,6 @@ dialog input { height: 38px; border: 1px solid var(--border); border-radius: 10p
   .live-grid .wide { grid-column: span 2; }
   .kpis { grid-template-columns: repeat(3, 1fr); }
   .two { grid-template-columns: 1fr 1fr; }
+  .ups-grid { grid-template-columns: repeat(5, 1fr); }
   .chart-box { height: 300px; }
 }

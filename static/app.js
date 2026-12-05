@@ -1,6 +1,6 @@
 "use strict";
 
-const APP_VERSION = "1.3.0"; // 要和 app/version.py 一致
+const APP_VERSION = "1.4.0"; // 要和 app/version.py 一致
 
 const $ = (id) => document.getElementById(id);
 const api = (path, opts) =>
@@ -124,17 +124,84 @@ function renderCompare(s) {
     rows.map((r) => `<tr class="${r.projected_bill === best ? "best" : ""} ${r.kind === s.plan.kind ? "mine" : ""}"><td>${r.name.replace("簡易型時間電價－", "時間電價 ")}${r.kind === s.plan.kind ? "（目前）" : ""}</td><td class="num">NT$${fmt(r.projected_bill, 0)}</td>${hasLast ? `<td class="num">${r.last_month_bill != null ? "NT$" + fmt(r.last_month_bill, 0) : "--"}</td>` : ""}</tr>`).join("");
 }
 
+/* ---------------- UPS ---------------- */
+let upsEnabled = false;
+let upsMinutes = 1440;
+const UPS_BAD = ["OB", "LB", "OVER", "FSD", "OFF"];
+const UPS_WARN = ["BYPASS", "ALARM", "RB", "CAL", "TEST"];
+function duration(sec) {
+  if (sec == null) return "--";
+  sec = Math.max(0, Math.round(sec));
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d) return `${d} 天 ${h} 時`;
+  if (h) return `${h} 時 ${m} 分`;
+  return `${m} 分`;
+}
+async function refreshUps() {
+  if (!upsEnabled) return;
+  try {
+    const u = await api("api/ups/live");
+    if (!u.enabled) { $("upsCard").hidden = true; return; }
+    const flags = u.flags ?? [];
+    const level = !u.online ? "bad" : flags.some((f) => UPS_BAD.includes(f)) ? "bad" : flags.some((f) => UPS_WARN.includes(f)) ? "warn" : "ok";
+    $("upsDot").className = "dot " + level;
+    $("upsStatusText").textContent = !u.online
+      ? (u.ts ? "讀不到 UPS" : "連線中…")
+      : u.status_text;
+    $("upsSince").textContent = !u.online
+      ? (u.error ? u.error : "")
+      : u.status_since ? `已持續 ${duration(Date.now() / 1000 - u.status_since)}` : "";
+    const alarmBits = [];
+    if (u.online && flags.includes("BYPASS")) alarmBits.push("UPS 在旁路模式：市電直接送到設備，停電時可能無法及時切到電池。請檢查 UPS 面板是否有錯誤代碼，或是否開了 ECO 模式。");
+    if (u.online && u.alarm) alarmBits.push(`UPS 警報內容：${u.alarm.replace(/</g, "&lt;")}`);
+    if (u.online && flags.includes("OB")) alarmBits.push("目前停電中，UPS 正在用電池供電。");
+    if (u.online && flags.includes("RB")) alarmBits.push("UPS 回報電池需要更換。");
+    $("upsAlarm").hidden = !alarmBits.length;
+    $("upsAlarm").innerHTML = alarmBits.join("<br>");
+    $("upsModel").hidden = !u.model;
+    $("upsModel").textContent = u.model ?? "";
+    $("upsCharge").textContent = fmt(u.charge, 0);
+    $("upsLoad").textContent = fmt(u.load, 0);
+    $("upsLoadSub").textContent = u.load != null && u.nominal_power ? `約 ${fmt((u.load / 100) * u.nominal_power, 0)} W` : " ";
+    $("upsRuntime").textContent = duration(u.runtime);
+    $("upsInV").textContent = fmt(u.input_voltage, 1);
+    $("upsOutV").textContent = fmt(u.output_voltage, 1);
+  } catch {
+    $("upsDot").className = "dot bad";
+    $("upsStatusText").textContent = "連不到儀表板伺服器";
+    $("upsSince").textContent = "";
+  }
+}
+async function refreshUpsChart() {
+  if (!upsEnabled || !upsChart) return;
+  const { points } = await api(`api/ups/recent?minutes=${upsMinutes}`);
+  const label = (ts) => {
+    const d = new Date(ts * 1000);
+    return upsMinutes > 1440 ? `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:00` : hhmm(ts);
+  };
+  upsChart.data.labels = points.map((p) => label(p.ts));
+  upsChart.data.datasets[0].data = points.map((p) => p.charge);
+  upsChart.data.datasets[1].data = points.map((p) => p.load);
+  upsChart.data.datasets[2].data = points.map((p) => (p.on_battery ? 100 : null));
+  upsChart.update();
+}
+
 /* ---------------- events ---------------- */
-const ICON = { high_power: "⚡", budget: "💰", offline: "📴", online: "✅" };
+const ICON = {
+  high_power: "⚡", budget: "💰", offline: "📴", online: "✅",
+  ups_power: "🔋", ups_low: "🪫", ups_bypass: "↪️", ups_alarm: "⚠️", ups_over: "🔥",
+  ups_battery: "🔧", ups_fsd: "⛔", ups_offline: "📴", ups_online: "✅", ups_status: "ℹ️",
+};
+const eventIcon = (kind) => ICON[kind] ?? (kind.endsWith("_clear") ? (kind === "ups_power_clear" ? "🔌" : "✅") : "•");
 async function refreshEvents() {
   const ev = await api("api/events");
   $("events").innerHTML = ev.length
-    ? ev.map((e) => `<li><span class="ico">${ICON[e.kind] ?? "•"}</span><time>${new Date(e.ts * 1000).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time><span>${e.message.replace(/</g, "&lt;")}</span></li>`).join("")
+    ? ev.map((e) => `<li><span class="ico">${eventIcon(e.kind)}</span><time>${new Date(e.ts * 1000).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time><span>${e.message.replace(/</g, "&lt;")}</span></li>`).join("")
     : `<li class="muted">還沒有提醒</li>`;
 }
 
 /* ---------------- charts ---------------- */
-let liveChart, usageChart;
+let liveChart, usageChart, upsChart;
 let liveMinutes = 60;
 let period = "day";
 let curDate = new Date();
@@ -175,13 +242,36 @@ function makeCharts() {
     data: { labels: [], datasets: [{ data: [], backgroundColor: css("--series-1"), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: "bottom", categoryPercentage: 0.85, barPercentage: 0.9 }] },
     options: baseOptions("kWh"),
   });
+  if (upsEnabled) makeUpsChart();
+}
+
+function makeUpsChart() {
+  const opt = baseOptions("%");
+  opt.scales.y.max = 100;
+  opt.plugins.legend = { display: true, position: "bottom", labels: { color: css("--text-secondary"), boxWidth: 12, boxHeight: 12 } };
+  opt.plugins.tooltip.displayColors = true;
+  opt.plugins.tooltip.callbacks = {
+    label: (c) => (c.datasetIndex === 2 ? (c.parsed.y ? "這段時間曾用電池供電" : null) : `${c.dataset.label} ${c.parsed.y == null ? "無資料" : fmt(c.parsed.y, 0) + " %"}`),
+  };
+  opt.plugins.tooltip.filter = (c) => c.datasetIndex !== 2 || c.parsed.y != null;
+  upsChart = new Chart($("upsChart"), {
+    data: {
+      labels: [],
+      datasets: [
+        { type: "line", label: "電池電量", data: [], borderColor: css("--good"), backgroundColor: css("--good"), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.2, spanGaps: false },
+        { type: "line", label: "負載", data: [], borderColor: css("--series-1"), backgroundColor: css("--series-1-soft"), fill: true, borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.2 },
+        { type: "bar", label: "用電池供電", data: [], backgroundColor: "rgba(208, 59, 60, 0.18)", barPercentage: 1, categoryPercentage: 1 },
+      ],
+    },
+    options: opt,
+  });
 }
 
 function restyleCharts() {
   if (!liveChart) return;
-  liveChart.destroy(); usageChart.destroy();
+  liveChart.destroy(); usageChart.destroy(); upsChart?.destroy(); upsChart = null;
   makeCharts();
-  refreshLiveChart(); refreshUsage();
+  refreshLiveChart(); refreshUsage(); refreshUpsChart();
 }
 
 async function refreshLiveChart() {
@@ -233,6 +323,7 @@ function bindSeg(id, attr, onPick) {
   });
 }
 bindSeg("rangeSeg", "min", (v) => { liveMinutes = +v; refreshLiveChart(); });
+bindSeg("upsRangeSeg", "min", (v) => { upsMinutes = +v; refreshUpsChart(); });
 bindSeg("periodSeg", "p", (v) => { period = v; refreshUsage(); });
 $("prevBtn").onclick = () => shift(-1);
 $("nextBtn").onclick = () => shift(1);
@@ -305,7 +396,11 @@ function refreshAfterImport() { refreshSummary(); refreshUsage(); }
 
 /* ---------------- boot ---------------- */
 async function boot() {
-  api("api/settings").then((s) => {
+  const settings = await api("api/settings").catch(() => null);
+  upsEnabled = !!settings?.ups;
+  $("upsCard").hidden = !upsEnabled;
+  Promise.resolve(settings).then((s) => {
+    if (!s) return;
     $("demoBanner").hidden = s.source !== "mock";
     const server = s.version || "1.0.0";
     $("verText").textContent = server === APP_VERSION ? `v${APP_VERSION}` : `網頁 v${APP_VERSION}・伺服器 v${server}`;
@@ -318,6 +413,9 @@ async function boot() {
   makeCharts();
   await refreshSummary().catch(() => {});
   refreshLive(); refreshLiveChart(); refreshUsage(); refreshEvents();
+  refreshUps(); refreshUpsChart();
+  setInterval(refreshUps, 15000);
+  setInterval(refreshUpsChart, 60000);
   setInterval(refreshLive, 3000);
   setInterval(refreshLiveChart, 15000);
   setInterval(() => { refreshSummary(); refreshEvents(); }, 60000);

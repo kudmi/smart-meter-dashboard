@@ -24,7 +24,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import tariff
+from . import tariff, ups
 from .version import VERSION
 from .sources import Reading, make_source
 
@@ -37,6 +37,7 @@ POLL_SECONDS = float(os.getenv("POLL_SECONDS", "5"))
 RAW_RETENTION_DAYS = int(os.getenv("RAW_RETENTION_DAYS", "30"))
 OFFLINE_AFTER = float(os.getenv("OFFLINE_AFTER_SECONDS", "120"))
 CO2_KG_PER_KWH = float(os.getenv("CO2_KG_PER_KWH", "0.474"))  # 經濟部能源署 113 年電力排碳係數
+UPS_RETENTION_DAYS = int(os.getenv("UPS_RETENTION_DAYS", "365"))
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 DEFAULT_SETTINGS = {
@@ -69,6 +70,10 @@ db.executescript(
         ts INTEGER NOT NULL, kind TEXT, message TEXT);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS imports (key TEXT PRIMARY KEY, kwh REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS ups_samples (
+        ts INTEGER NOT NULL, status TEXT, charge REAL, load REAL, runtime REAL,
+        input_v REAL, output_v REAL, battery_v REAL);
+    CREATE INDEX IF NOT EXISTS ups_samples_ts ON ups_samples(ts);
     """
 )
 
@@ -313,6 +318,120 @@ async def collector() -> None:
         await asyncio.sleep(max(0.5, POLL_SECONDS - (time.time() - t0)))
 
 
+# ---------------------------------------------------------------- UPS (NUT)
+
+ups_state: dict = {"last_ok": 0.0, "last_error": None, "reading": None}
+UPS_OFFLINE_AFTER = max(3 * ups.POLL_SECONDS, 120.0)
+
+# 狀態旗標出現／消失時要記錄並通知：旗標 → (事件種類, 出現時的訊息, 消失時的訊息)
+UPS_WATCH = {
+    "OB": ("ups_power", "停電：UPS 改用電池供電", "復電：UPS 回到市電供電"),
+    "LB": ("ups_low", "UPS 電池電量低，設備即將關機", "UPS 電池電量恢復"),
+    "BYPASS": ("ups_bypass", "UPS 進入旁路模式（市電直通設備，沒有經過 UPS 保護）", "UPS 離開旁路模式"),
+    "ALARM": ("ups_alarm", "UPS 發出警報", "UPS 警報解除"),
+    "OVER": ("ups_over", "UPS 過載", "UPS 過載解除"),
+    "RB": ("ups_battery", "UPS 回報需要更換電池", "UPS 不再要求更換電池"),
+    "FSD": ("ups_fsd", "UPS 發出強制關機訊號", None),
+}
+
+
+def store_ups(ts: int, r: ups.UpsReading) -> None:
+    db.execute(
+        "INSERT INTO ups_samples VALUES (?,?,?,?,?,?,?,?)",
+        (ts, r.vars.get("ups.status", ""), r.charge, r.load, r.runtime,
+         r.input_voltage, r.output_voltage, r.battery_voltage),
+    )
+
+
+def ups_detail(r: ups.UpsReading) -> str:
+    bits = []
+    if r.charge is not None:
+        bits.append(f"電量 {r.charge:.0f}%")
+    if r.load is not None:
+        bits.append(f"負載 {r.load:.0f}%")
+    if r.alarm:
+        bits.append(f"警報內容：{r.alarm}")
+    return "，".join(bits)
+
+
+async def ups_event(kind: str, title: str, r: ups.UpsReading | None = None) -> None:
+    detail = ups_detail(r) if r else ""
+    add_event(kind, f"{title}（{detail}）" if detail else title)
+    await notify(title, detail or title)
+
+
+async def on_ups_reading(r: ups.UpsReading) -> None:
+    """Compare status flags with the last poll (kept in the DB so a restart doesn't re-alert)."""
+    row = db.execute("SELECT value FROM settings WHERE key='_ups_flags'").fetchone()
+    now_flags = set(r.flags)
+    changes: list[tuple[str, str]] = []  # (event kind, message)
+    if row is None:  # first run ever: report anything unusual once
+        if any(f in UPS_WATCH for f in r.flags):
+            changes.append(("ups_status", f"UPS 目前狀態：{ups.status_text(r.flags)}"))
+    else:
+        before = set(json.loads(row["value"]))
+        for flag, (kind, on_msg, off_msg) in UPS_WATCH.items():
+            if flag in now_flags and flag not in before:
+                changes.append((kind, on_msg))
+            elif flag in before and flag not in now_flags and off_msg:
+                changes.append((kind + "_clear", off_msg))
+        # 警報內容變了（例如換成另一種警報），也記一筆
+        if "ALARM" in now_flags and "ALARM" in before:
+            prev = db.execute("SELECT value FROM settings WHERE key='_ups_alarm'").fetchone()
+            if prev and r.alarm and json.loads(prev["value"]) != r.alarm:
+                changes.append(("ups_alarm", "UPS 警報內容改變"))
+    if changes:
+        detail = ups_detail(r)
+        for kind, msg in changes:
+            add_event(kind, f"{msg}（{detail}）" if detail else msg)
+        # 同一次讀取發生的變化合併成一則通知，例如「警報」和「旁路」同時出現
+        title = changes[0][1] if len(changes) == 1 else "UPS 狀態改變"
+        lines = [m for _, m in changes] if len(changes) > 1 else []
+        await notify(title, "\n".join(lines + [f"目前：{ups.status_text(r.flags)}", detail]).strip())
+    db.execute("INSERT INTO settings VALUES ('_ups_flags', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               (json.dumps(sorted(now_flags)),))
+    db.execute("INSERT INTO settings VALUES ('_ups_alarm', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               (json.dumps(r.alarm),))
+
+
+async def ups_collector() -> None:
+    log.info("UPS 監控啟動：%s@%s:%d，每 %.0f 秒讀一次", ups.NAME, ups.HOST, ups.PORT, ups.POLL_SECONDS)
+    last_prune = 0.0
+    fail_since: float | None = None
+    offline = False
+    while True:
+        t0 = time.time()
+        try:
+            r = await ups.read_ups()
+            status = r.vars.get("ups.status", "")
+            if "status_since" not in ups_state:
+                # 剛啟動：從歷史資料找出目前這個狀態是從什麼時候開始的（只查一次）
+                ups_state["status_since"] = db.execute(
+                    "SELECT MIN(ts) AS t FROM ups_samples WHERE ts > "
+                    "(SELECT COALESCE(MAX(ts), 0) FROM ups_samples WHERE status != ?)", (status,)
+                ).fetchone()["t"] or int(t0)
+            elif ups_state["reading"] is not None and ups_state["reading"].vars.get("ups.status", "") != status:
+                ups_state["status_since"] = int(t0)
+            store_ups(int(t0), r)
+            ups_state.update(last_ok=t0, last_error=None, reading=r)
+            fail_since = None
+            if offline:
+                offline = False
+                await ups_event("ups_online", "UPS 恢復連線", r)
+            await on_ups_reading(r)
+        except Exception as e:  # noqa: BLE001
+            ups_state["last_error"] = str(e) or e.__class__.__name__
+            log.warning("UPS read failed: %s", ups_state["last_error"])
+            fail_since = fail_since or t0
+            if not offline and t0 - fail_since >= UPS_OFFLINE_AFTER:
+                offline = True
+                await ups_event("ups_offline", f"讀不到 UPS 狀態（{ups_state['last_error']}）")
+        if t0 - last_prune > 3600:
+            db.execute("DELETE FROM ups_samples WHERE ts < ?", (int(t0 - UPS_RETENTION_DAYS * 86400),))
+            last_prune = t0
+        await asyncio.sleep(max(1.0, ups.POLL_SECONDS - (time.time() - t0)))
+
+
 def backfill_mock_history(days: int = 120) -> None:
     """Give the demo something to chart: fake hourly history ending now."""
     if os.getenv("SOURCE", "mock") != "mock" or db.execute("SELECT 1 FROM hourly LIMIT 1").fetchone():
@@ -351,9 +470,12 @@ async def lifespan(app: FastAPI):
     log.info("智慧電表儀表板 v%s 啟動（SOURCE=%s）", VERSION, os.getenv("SOURCE", "mock"))
     drop_mock_data_if_switched()
     backfill_mock_history()
-    task = asyncio.create_task(collector())
+    tasks = [asyncio.create_task(collector())]
+    if ups.ENABLED:
+        tasks.append(asyncio.create_task(ups_collector()))
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
 
 
 app = FastAPI(title="智慧電表儀表板", version=VERSION, lifespan=lifespan)
@@ -560,14 +682,76 @@ def summary():
 
 @app.get("/api/events")
 def events(limit: int = 30):
-    return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY ts DESC LIMIT ?", (min(limit, 200),))]
+    return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY ts DESC, rowid DESC LIMIT ?", (min(limit, 200),))]
+
+
+@app.get("/api/ups/live")
+def ups_live():
+    if not ups.ENABLED:
+        return {"enabled": False}
+    r: ups.UpsReading | None = ups_state["reading"]
+    last_ok = ups_state["last_ok"]
+    out = {
+        "enabled": True,
+        "online": bool(r) and time.time() - last_ok < UPS_OFFLINE_AFTER,
+        "ts": int(last_ok) if last_ok else None,
+        "error": ups_state["last_error"],
+        "source": f"{ups.NAME}@{ups.HOST}",
+    }
+    if r is None:
+        return out
+    out.update(
+        status=r.vars.get("ups.status", ""),
+        flags=r.flags,
+        status_text=ups.status_text(r.flags),
+        status_since=ups_state.get("status_since"),
+        on_battery="OB" in r.flags,
+        charge=r.charge,
+        load=r.load,
+        runtime=r.runtime,
+        input_voltage=r.input_voltage,
+        output_voltage=r.output_voltage,
+        battery_voltage=r.battery_voltage,
+        alarm=r.alarm,
+        model=" ".join(x for x in (r.vars.get("device.mfr") or r.vars.get("ups.mfr"),
+                                   r.vars.get("device.model") or r.vars.get("ups.model")) if x).strip(),
+        nominal_power=r.num("ups.realpower.nominal") or r.num("ups.power.nominal"),
+    )
+    return out
+
+
+@app.get("/api/ups/recent")
+def ups_recent(minutes: int = 1440):
+    minutes = max(5, min(minutes, 60 * 24 * 90))
+    since = int(time.time() - minutes * 60)
+    rows = db.execute(
+        "SELECT ts, status, charge, load, input_v FROM ups_samples WHERE ts >= ? ORDER BY ts", (since,)
+    ).fetchall()
+    step = max(1, math.ceil(len(rows) / 400))
+
+    def avg(chunk, key):
+        vals = [r[key] for r in chunk if r[key] is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    pts = []
+    for i in range(0, len(rows), step):
+        chunk = rows[i : i + step]
+        pts.append({
+            "ts": chunk[-1]["ts"],
+            "charge": avg(chunk, "charge"),
+            "load": avg(chunk, "load"),
+            "input_v": avg(chunk, "input_v"),
+            # 這段時間只要有一筆在用電池，就標出來
+            "on_battery": any("OB" in (r["status"] or "").split() for r in chunk),
+        })
+    return {"points": pts}
 
 
 @app.get("/api/settings")
 def read_settings():
     return {**get_settings(), "version": VERSION, "plans": tariff.PLANS, "notify": {"ntfy": bool(os.getenv("NTFY_URL")),
                                          "telegram": bool(os.getenv("TELEGRAM_BOT_TOKEN"))},
-            "source": os.getenv("SOURCE", "mock"), "link": data_link()}
+            "source": os.getenv("SOURCE", "mock"), "link": data_link(), "ups": ups.ENABLED}
 
 
 @app.put("/api/settings")

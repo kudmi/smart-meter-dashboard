@@ -16,6 +16,7 @@
 - **台電電費估算**：累進費率、簡易型時間電價二段式／三段式、固定單價，自動判斷夏月、尖離峰與假日，預估月底電費
 - **方案比較**：用你實際的每小時用電，同時試算三種台電方案，看哪種最省
 - **提醒**：用電過高、電表離線、電費超過預算；可推播到手機（ntfy 或 Telegram）
+- **UPS 監控**（選用）：透過 NUT 讀取不斷電系統，顯示狀態、電量、負載、預估供電時間、電壓與歷史曲線；停電、復電、電量低、過載、需更換電池等狀況會記錄並推播
 - **匯入 App 歷史**：把 App 上看到的每月／每日度數貼進來，補齊過去的統計
 - **基礎負載、碳排估算、CSV 匯出、深色模式**，手機可「加入主畫面」當 App 用
 - **進階：不依賴廠商雲端**：讓電表改連到你家，廠商雲端關閉也能繼續用
@@ -142,6 +143,27 @@ docker compose up -d --build
 
 改完 `.env` 要讓設定生效：Synology 是「專案 → 停止 → 啟動」，一般 Docker 是 `docker compose up -d`。可在 ⚙ 按「傳送測試通知」確認。
 
+### UPS 監控（選用）
+
+如果家裡的 NAS 接了不斷電系統（UPS），儀表板可以一起顯示 UPS 狀態。它透過 NUT（Network UPS Tools）讀取，Synology 內建，其他 NUT 伺服器也可以。
+
+1. UPS 接在哪台 Synology，就到那台的「控制台 → 硬體 & 電源 → 不斷電系統」：勾選「啟用網路不斷電系統伺服器」，並在「允許的 Synology NAS 裝置」加入**跑這個儀表板的主機 IP**。
+2. `.env` 加上（IP 換成接 UPS 的那台 NAS）：
+
+   ```
+   UPS_HOST=192.168.1.20
+   UPS_USERNAME=monuser
+   UPS_PASSWORD=secret
+   ```
+
+   `monuser`／`secret` 是 Synology NUT 的預設帳密；UPS 名稱預設是 `ups`，不同才要設 `UPS_NAME`。
+3. 重新建置讓設定生效（Synology「專案 → 停止 → 建置」；一般 Docker `docker compose up -d`）。
+4. 儀表板會多出「UPS 不斷電系統」卡片。讀不到時，卡片會直接顯示原因，例如 `ERR ACCESS-DENIED` 代表允許清單沒有加入主機 IP。
+
+每 30 秒讀一次，歷史保留 365 天（可用 `UPS_POLL_SECONDS`、`UPS_RETENTION_DAYS` 調整）。停電、復電、電量低、旁路模式、警報、過載、需更換電池時會寫進提醒紀錄，有設推播也會通知；同一次讀到的多個變化會合併成一則。
+
+其他系統可讀取的 API（例如 Homepage 儀表板）：`/api/ups/live`（目前狀態）、`/api/ups/recent?minutes=1440`（歷史）。
+
 ### 出門在外怎麼看
 
 建議用 **[Tailscale](https://tailscale.com)**（免費）：主機和手機都安裝並登入同一個帳號，手機就能用 `http://主機的Tailscale名稱:8080` 連回家，不用在路由器開 port。Synology 可直接在套件中心安裝 Tailscale。
@@ -262,6 +284,7 @@ WZXH_HOST=meter-mqtt
 - `app/main.py`：FastAPI 伺服器。背景讀取電表，存進 SQLite（原始資料保留 30 天，每小時彙總永久保留），並提供 API 與網頁。
 - `app/sources/`：資料來源。`wzxh.py` 是智控電儀電表，`mock.py` 是模擬電表，`mqtt.py`、`http_json.py` 是通用介面（可接其他電表）。
 - `app/tariff.py`：台電電價表。電價調整時改這裡。
+- `app/ups.py`：選用的 UPS 監控（NUT 協定）。
 - `static/`：前端（純 HTML／JS + Chart.js，不需建置）。
 - `broker/`：選用的本機 MQTT 伺服器與雲端橋接。
 - `dns/`：選用的小型 DNS（路由器無法自訂 DNS 紀錄時使用）。

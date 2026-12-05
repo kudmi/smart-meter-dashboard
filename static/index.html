@@ -8,9 +8,9 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=1.3.0">
+  <link rel="stylesheet" href="style.css?v=1.4.0">
   <script src="vendor/chart.umd.js" defer></script>
-  <script src="app.js?v=1.3.0" defer></script>
+  <script src="app.js?v=1.4.0" defer></script>
 </head>
 <body>
 <div class="viz-root">
@@ -52,6 +52,25 @@
     </div>
     <div class="card stat"><div class="label">今日尖峰</div><div class="value"><span id="peakW">--</span><small>W</small></div><div class="sub" id="peakAt">&nbsp;</div></div>
     <div class="card stat"><div class="label">基礎負載（7 日最低）</div><div class="value"><span id="baseW">--</span><small>W</small></div><div class="sub" id="baseSub">&nbsp;</div></div>
+  </section>
+
+  <section class="card chart-card" id="upsCard" hidden>
+    <div class="chart-head">
+      <h2>UPS 不斷電系統 <span class="tag" id="upsModel" hidden></span></h2>
+      <div class="seg" id="upsRangeSeg" role="tablist">
+        <button data-min="360">6 時</button><button data-min="1440" class="on">24 時</button><button data-min="10080">7 天</button><button data-min="43200">30 天</button>
+      </div>
+    </div>
+    <div class="ups-status"><span id="upsDot" class="dot"></span><b id="upsStatusText">讀取中…</b><span class="muted" id="upsSince"></span></div>
+    <div class="banner warn" id="upsAlarm" hidden></div>
+    <div class="ups-grid">
+      <div class="stat"><div class="label">電池電量</div><div class="value"><span id="upsCharge">--</span><small>%</small></div></div>
+      <div class="stat"><div class="label">負載</div><div class="value"><span id="upsLoad">--</span><small>%</small></div><div class="sub" id="upsLoadSub">&nbsp;</div></div>
+      <div class="stat"><div class="label">預估供電時間</div><div class="value"><span id="upsRuntime">--</span></div><div class="sub">UPS 自己估的，僅供參考</div></div>
+      <div class="stat"><div class="label">輸入電壓</div><div class="value"><span id="upsInV">--</span><small>V</small></div></div>
+      <div class="stat"><div class="label">輸出電壓</div><div class="value"><span id="upsOutV">--</span><small>V</small></div></div>
+    </div>
+    <div class="chart-box"><canvas id="upsChart" aria-label="UPS 電量與負載曲線"></canvas></div>
   </section>
 
   <section class="card chart-card">
@@ -105,7 +124,7 @@
     </div>
   </section>
 
-  <footer class="foot">智慧電表儀表板 <span id="verText">v1.3.0</span></footer>
+  <footer class="foot">智慧電表儀表板 <span id="verText">v1.4.0</span></footer>
 
 <dialog id="settingsDlg">
   <form method="dialog" id="settingsForm">
