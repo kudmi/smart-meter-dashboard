@@ -1,0 +1,8 @@
+.env
+data
+history
+docs
+tools
+*.pcap
+*.pcapng
+.git

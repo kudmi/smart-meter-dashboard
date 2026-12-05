@@ -1,0 +1,27 @@
+services:
+  meter-dashboard:
+    build: .
+    container_name: meter-dashboard
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file: .env
+    volumes:
+      - ./data:/data
+      # 直接使用資料夾裡的程式：之後更新只要覆蓋檔案、重新啟動
+      - ./app:/srv/app:ro
+      - ./static:/srv/static:ro
+
+  # （進階・選用）本機 MQTT 伺服器：讓電表改連到你家，不再依賴廠商雲端。
+  # 只有在 .env 設定 COMPOSE_PROFILES=local 時才會啟動，詳見 README「進階：不依賴廠商雲端」。
+  meter-mqtt:
+    profiles: ["local"]
+    image: eclipse-mosquitto:2
+    container_name: meter-mqtt
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    env_file: .env
+    entrypoint: ["/bin/sh", "/broker/start.sh"]
+    volumes:
+      - ./broker:/broker:ro

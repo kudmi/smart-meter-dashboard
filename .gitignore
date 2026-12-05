@@ -1,0 +1,13 @@
+# 個人設定與資料：絕對不要上傳
+.env
+data/
+history/
+*.pcap
+*.pcapng
+SCAN/
+/meter-*.html
+
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

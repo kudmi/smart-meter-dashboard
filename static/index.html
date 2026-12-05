@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#257de0">
+  <title>智慧電表儀表板</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css?v=1.3.0">
+  <script src="vendor/chart.umd.js" defer></script>
+  <script src="app.js?v=1.3.0" defer></script>
+</head>
+<body>
+<div class="viz-root">
+  <header class="top">
+    <div>
+      <h1 id="meterName">我的電表</h1>
+      <div class="status"><span id="dot" class="dot"></span><span id="statusText">連線中…</span></div>
+    </div>
+    <div class="actions">
+      <button id="themeBtn" class="icon-btn" title="切換深淺色" aria-label="切換深淺色">🌓</button>
+      <button id="settingsBtn" class="icon-btn" title="設定" aria-label="設定">⚙</button>
+    </div>
+  </header>
+
+  <div id="updateBanner" class="banner warn" hidden></div>
+  <div id="demoBanner" class="banner" hidden>目前顯示的是<b>模擬數據</b>，接上真實電表後會自動換成實際讀數。</div>
+
+  <section class="live">
+    <div class="hero card">
+      <div class="label">即時功率</div>
+      <div class="hero-value"><span id="power">--</span><small>W</small></div>
+      <div class="sub" id="powerSub">&nbsp;</div>
+    </div>
+    <div class="live-grid">
+      <div class="card stat"><div class="label">電壓</div><div class="value"><span id="voltage">--</span><small>V</small></div></div>
+      <div class="card stat"><div class="label">電流</div><div class="value"><span id="current">--</span><small>A</small></div></div>
+      <div class="card stat"><div class="label">功率因數</div><div class="value"><span id="pf">--</span></div></div>
+      <div class="card stat"><div class="label">頻率</div><div class="value"><span id="freq">--</span><small>Hz</small></div></div>
+      <div class="card stat wide"><div class="label">電表累積用電</div><div class="value"><span id="energy">--</span><small>kWh</small></div></div>
+    </div>
+  </section>
+
+  <section class="kpis">
+    <div class="card stat"><div class="label">今日用電</div><div class="value"><span id="todayKwh">--</span><small>kWh</small></div><div class="sub" id="todayCmp">&nbsp;</div></div>
+    <div class="card stat"><div class="label">本月用電</div><div class="value"><span id="monthKwh">--</span><small>kWh</small></div><div class="sub" id="monthCmp">&nbsp;</div></div>
+    <div class="card stat"><div class="label">本月電費（估）</div><div class="value"><small>NT$</small><span id="monthBill">--</span></div><div class="sub" id="rateSub">&nbsp;</div></div>
+    <div class="card stat"><div class="label">月底預估電費</div><div class="value"><small>NT$</small><span id="projBill">--</span></div><div class="sub" id="projSub">&nbsp;</div>
+      <div class="budget" id="budgetWrap" hidden><div class="budget-bar"><div id="budgetFill"></div></div><div class="sub" id="budgetText"></div></div>
+    </div>
+    <div class="card stat"><div class="label">今日尖峰</div><div class="value"><span id="peakW">--</span><small>W</small></div><div class="sub" id="peakAt">&nbsp;</div></div>
+    <div class="card stat"><div class="label">基礎負載（7 日最低）</div><div class="value"><span id="baseW">--</span><small>W</small></div><div class="sub" id="baseSub">&nbsp;</div></div>
+  </section>
+
+  <section class="card chart-card">
+    <div class="chart-head">
+      <h2>即時功率</h2>
+      <div class="seg" id="rangeSeg" role="tablist">
+        <button data-min="15">15 分</button><button data-min="60" class="on">1 時</button><button data-min="360">6 時</button><button data-min="1440">24 時</button>
+      </div>
+    </div>
+    <div class="chart-box"><canvas id="liveChart" aria-label="即時功率曲線"></canvas></div>
+  </section>
+
+  <section class="card chart-card">
+    <div class="chart-head">
+      <h2>用電統計</h2>
+      <div class="seg" id="periodSeg" role="tablist">
+        <button data-p="day" class="on">日</button><button data-p="month">月</button><button data-p="year">年</button>
+      </div>
+    </div>
+    <div class="date-row">
+      <button class="icon-btn" id="prevBtn" aria-label="上一段">‹</button>
+      <input type="date" id="datePick">
+      <button class="icon-btn" id="nextBtn" aria-label="下一段">›</button>
+      <div class="total" id="usageTotal"></div>
+    </div>
+    <div class="legend" id="periodLegend" hidden></div>
+    <div class="chart-box"><canvas id="usageChart" aria-label="用電統計長條圖"></canvas></div>
+    <details class="table-view"><summary>表格檢視</summary><table id="usageTable"></table></details>
+  </section>
+
+  <section class="two">
+    <div class="card">
+      <h2><span id="planName">台電累進費率</span> <span class="tag" id="seasonTag"></span></h2>
+      <div id="periodNow" class="period-now" hidden></div>
+      <table class="tiers" id="tierTable"></table>
+      <p class="note" id="planNote"></p>
+    </div>
+    <div class="card">
+      <h2>哪種計價方式比較划算？</h2>
+      <table class="tiers" id="compareTable"></table>
+      <p class="note">用你實際每小時的用電，分別套進三種台電方案試算。時間電價須向台電申請並裝智慧電表（AMI）才適用。</p>
+    </div>
+    <div class="card">
+      <h2>提醒紀錄</h2>
+      <ul class="events" id="events"><li class="muted">還沒有提醒</li></ul>
+      <p class="note">碳排估算：本月約 <b id="co2">--</b> kg CO₂e</p>
+      <div class="btn-row">
+        <a class="btn" id="exportBtn" href="api/export.csv">匯出近 30 天每小時用電（CSV）</a>
+        <button class="btn ghost" id="importBtn" type="button">匯入 App 歷史用電</button>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">智慧電表儀表板 <span id="verText">v1.3.0</span></footer>
+
+<dialog id="settingsDlg">
+  <form method="dialog" id="settingsForm">
+    <h2>設定</h2>
+    <label>電表名稱<input name="meter_name" maxlength="40"></label>
+    <label>功率超過多少 W 要提醒<input name="alert_power_w" type="number" min="0" step="100"></label>
+    <label>持續幾分鐘才提醒<input name="alert_minutes" type="number" min="0" step="1"></label>
+    <label>每月電費預算 NT$（0 = 不提醒）<input name="budget_nt" type="number" min="0" step="100"></label>
+    <label>計價方式
+      <select name="tariff_plan" id="planSelect">
+        <option value="tiered">台電累進費率（一般住家）</option>
+        <option value="tou2">台電簡易型時間電價－二段式</option>
+        <option value="tou3">台電簡易型時間電價－三段式</option>
+        <option value="flat">固定每度單價（例如租屋）</option>
+      </select>
+    </label>
+    <label id="flatRow">固定每度單價 NT$<input name="flat_rate" type="number" min="0" step="0.1"></label>
+    <label id="holidayRow">離峰日（國定假日，週六日已自動算離峰）
+      <textarea name="holidays" rows="3" placeholder="01-01, 02-28, 2027-02-06"></textarea>
+      <span class="hint">用逗號分隔。MM-DD 為每年固定的假日，YYYY-MM-DD 為單一日期（例如春節、端午、中秋）。</span>
+    </label>
+    <p class="note" id="notifyState"></p>
+    <div class="dlg-actions">
+      <button type="button" id="testNotify" class="btn ghost">傳送測試通知</button>
+      <span class="spacer"></span>
+      <button value="cancel" class="btn ghost">取消</button>
+      <button id="saveSettings" value="default" class="btn">儲存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="importDlg">
+  <form method="dialog" id="importForm">
+    <h2>匯入 App 歷史用電</h2>
+    <p class="note">打開智控電儀 App → 你的電表 → 用電統計。選「年」可看到每個月的度數，選「月」可看到每天的度數。一行一筆，照下面格式貼上或輸入：</p>
+    <pre class="example">2026-10 712.4
+2026-11 730.6
+2026-12-01 24.3
+2026-12-02 23.9</pre>
+    <textarea name="text" id="importText" rows="7" placeholder="2026-11 730.6"></textarea>
+    <p class="note" id="importMsg"></p>
+    <div class="dlg-actions">
+      <span class="spacer"></span>
+      <button value="cancel" class="btn ghost">關閉</button>
+      <button id="importSave" value="default" class="btn">匯入</button>
+    </div>
+    <h2 style="margin-top:8px">已匯入的資料</h2>
+    <p class="note" id="importInfo"></p>
+    <ul class="imports" id="importList"></ul>
+  </form>
+</dialog>
+</div>
+</body>
+</html>
