@@ -154,8 +154,21 @@ docker compose up -d --build
 > 如果主機上已經有其他程式佔用 1883 埠（例如 Home Assistant 的 Mosquitto），這個方法需要另外調整。
 
 1. **固定主機的 IP**（多數 NAS 本來就是）。
-2. **新增 DNS 紀錄**：`broker1.wzxh.tech` → 主機 IP。只加這一筆，不要把整個 `wzxh.tech` 都導過來（App 的歷史圖表還要用 `api.wzxh.tech`）。
-   確認電表拿到的 DNS 是這台 DNS 伺服器（通常由路由器 DHCP 發送）。在電腦上可以用 `nslookup broker1.wzxh.tech 你的DNS伺服器IP` 確認結果是主機 IP。
+2. **新增一筆本機 DNS 紀錄（A 紀錄）**：讓家裡查 `broker1.wzxh.tech` 時，回答你主機的 IP，而不是廠商雲端的 IP。
+   這**不是**「DNS 轉發」：轉發是把查詢交給另一台 DNS 伺服器處理；這裡要的是「這個網址直接回答這個 IP」。各種設備的叫法不同：
+
+   | 設備 | 功能名稱 |
+   | --- | --- |
+   | 一般家用路由器 | 自訂 DNS 紀錄、Host 對應、靜態 DNS、DNS 覆寫（不是每台都有） |
+   | Pi-hole | Local DNS → DNS Records |
+   | AdGuard Home | 過濾器 → DNS 重寫（DNS rewrites） |
+   | Synology DNS Server | 區域 → 新增主要區域 `broker1.wzxh.tech`，再新增 A 紀錄 |
+   | Zyxel USG／ATP（Nebula） | 防火牆 → 防火牆設定 → DNS → 位址記錄 |
+   | pfSense／OPNsense | pfSense：DNS Resolver → Host Overrides；OPNsense：Unbound DNS → Overrides |
+
+   填法都一樣：網址 `broker1.wzxh.tech`，IP 填主機的區網 IP。只加這一筆，不要把整個 `wzxh.tech` 都導過來（App 的歷史圖表還要用 `api.wzxh.tech`）。
+   另外要確認電表拿到的 DNS 伺服器就是這台（通常由路由器 DHCP 發送）。在電腦上執行 `nslookup broker1.wzxh.tech 你的DNS伺服器IP`，回答是主機 IP 就對了。
+
 3. **防火牆**：如果電表在隔離的 IoT 網段／VLAN，要允許「電表 → 主機 TCP 1883」。建議先在 DHCP 給電表固定 IP，規則只開這一條。
 4. **啟用本機 MQTT**：`.env` 加上
 
