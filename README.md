@@ -182,7 +182,7 @@ docker compose up -d --build
 
 **方法 B：你的 DNS 設備能自訂 DNS 紀錄**
 
-新增一筆**本機 DNS 紀錄（A 紀錄）**：網址 `broker1.wzxh.tech` → 主機 IP。這**不是**「DNS 轉發」（轉發是把查詢交給另一台 DNS 處理；這裡要的是「這個網址直接回答這個 IP」）。這時 `.env` 只需要 `COMPOSE_PROFILES=local`。
+新增一筆**本機 DNS 紀錄（A 紀錄）**：網址 `broker1.wzxh.tech` → 主機 IP。這時 `.env` 只需要 `COMPOSE_PROFILES=local`。
 
 | 設備 | 功能名稱 |
 | --- | --- |
